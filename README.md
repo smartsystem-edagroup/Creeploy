@@ -130,15 +130,21 @@ Using this specific runner ensures that the generated neural network code is com
 
 ### Build the OpenTitan Firmware
 
-Navigate to the OpenTitan submodule:
+Navigate to the `aes_trash_test` directory within the OpenTitan submodule:
 
 ```bash
-cd opentitan
+cd opentitan/sw/tests/carfield/aes_trash_test
 ```
 
-Locate the `aes_trash_test` directory and build the corresponding firmware using the OpenTitan build environment.
+Build the firmware by running:
 
-The resulting firmware must be loaded and executed on OpenTitan before running a neural network that relies on the extended DMA functionalities.
+```bash
+make clean all
+```
+
+The resulting firmware provides the runtime support required to handle ML task offloading, custom DMA requests, and secure data transfers, including runtime encryption and decryption.
+
+Once compiled, the firmware must be loaded into OpenTitan SRAM and executed before deploying and running a neural network generated with Creeploy.
 
 ### Generate and Execute a Neural Network
 
