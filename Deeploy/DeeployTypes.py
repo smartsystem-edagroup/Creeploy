@@ -564,6 +564,7 @@ class NetworkContext():
         self.StructBuffer = structBuffer
         self.TransientBuffer = transientBuffer
         self.name = name
+        self.encrypt = False  #: bool: CryptONNX pipeline enabled (set from NetworkContainer.encrypt)
 
         self._maxDynamicSize = {}  #: int: Maximum dynamic memory size occupied by live buffers at any point in time
         self._dynamicSize = {}  #: int: Current dynamic memory size occupied by live buffers
@@ -2602,6 +2603,7 @@ class NetworkContainer():
 
         self.inputTypes = inputTypes
         self.name = name
+        self.encrypt = False  # Enable the CryptONNX pipeline (encrypted weights, HMAC, OpenTitan transfers)
 
         self.ctxt = NetworkContext(variableBuffer = self.Platform.VariableBuffer,
                                    constantBuffer = self.Platform.ConstantBuffer,
@@ -2771,6 +2773,7 @@ class NetworkContainer():
                                    constantBuffer = self.Platform.ConstantBuffer,
                                    structBuffer = self.Platform.StructBuffer,
                                    transientBuffer = self.Platform.TransientBuffer)
+        self.ctxt.encrypt = self.encrypt
 
         log.debug(" - Create IO Bindings")
         self.ctxt = self._createIOBindings(self.ctxt, self.graph)
@@ -2790,22 +2793,22 @@ class NetworkContainer():
         start_time = time.perf_counter()
 
         # Add the RSA-encrypted session keys (set on the graph by CryptONNX) to the NetworkContext
-        
-        hmac_key_bytes = bytes.fromhex(self.graph.hmac_key)
-        aes_key_bytes = bytes.fromhex(self.graph.aes_key)
+        if self.encrypt:
+            hmac_key_bytes = bytes.fromhex(self.graph.hmac_key)
+            aes_key_bytes = bytes.fromhex(self.graph.aes_key)
 
-        hmac_key_tensor = gs.Constant(
-            name = "hmac_key",
-            values = np.frombuffer(hmac_key_bytes,dtype = np.uint32)
-        )
+            hmac_key_tensor = gs.Constant(
+                name = "hmac_key",
+                values = np.frombuffer(hmac_key_bytes,dtype = np.uint32)
+            )
 
-        aes_key_tensor = gs.Constant(
-            name = "aes_key",
-            values = np.frombuffer(aes_key_bytes,dtype = np.uint32)
-        )
+            aes_key_tensor = gs.Constant(
+                name = "aes_key",
+                values = np.frombuffer(aes_key_bytes,dtype = np.uint32)
+            )
 
-        ctxt.hoistConstant(hmac_key_tensor, _type = PointerClass(BaseType("uint32_t",32)))
-        ctxt.hoistConstant(aes_key_tensor,  _type = PointerClass(BaseType("uint32_t",32)))
+            ctxt.hoistConstant(hmac_key_tensor, _type = PointerClass(BaseType("uint32_t",32)))
+            ctxt.hoistConstant(aes_key_tensor,  _type = PointerClass(BaseType("uint32_t",32)))
 
         iteration_main = 0
         iteration_sub = 0
@@ -3219,6 +3222,9 @@ class NetworkContainer():
 
         """
 
+        if not self.encrypt:
+            return ""
+
         ret = "\n//AES and HMAC Key upload"
                 
         ret += f"""
@@ -3243,6 +3249,9 @@ class NetworkContainer():
         Bit 6 of parameter letter 1 flags a hmac verification task
 
         """
+
+        if not self.encrypt:
+            return ""
 
         ret = "//Weights hmac verification"
 
@@ -3682,7 +3691,8 @@ class NetworkDeployer(NetworkContainer):
 
         #print("Encrypting network")
 
-        self.graph = ENCRYPTOR.process_graph(self.graph)
+        if self.encrypt:
+            self.graph = ENCRYPTOR.process_graph(self.graph)
 
         #print("Network encrypted")
 

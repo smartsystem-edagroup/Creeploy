@@ -94,6 +94,7 @@ def setupDeployer(graph: gs.Graph, memoryHierarchy: MemoryHierarchy, defaultTarg
                            deeployStateDir = _DEEPLOYSTATEDIR,
                            inputOffsets = inputOffsets,
                            scheduler = _mockScheduler)
+    deployer.encrypt = args.encrypt
 
     # Make the deployer engine-color-aware
     if args.platform == "Siracusa_w_neureka":

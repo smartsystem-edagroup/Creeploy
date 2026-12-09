@@ -89,6 +89,11 @@ class TestGeneratorArgumentParser(argparse.ArgumentParser):
                           default = './TestFiles',
                           help = 'Set the output dump folder\n')
         self.add_argument('-v', action = 'count', dest = 'verbose', default = 0, help = 'Increase verbosity level\n')
+        self.add_argument('-e',
+                          dest = 'encrypt',
+                          action = 'store_true',
+                          default = False,
+                          help = 'Enable the CryptONNX pipeline (encrypted weights, HMAC, OpenTitan transfers)\n')
 
         self.args = None
 

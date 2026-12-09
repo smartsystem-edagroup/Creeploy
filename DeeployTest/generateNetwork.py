@@ -130,6 +130,7 @@ def generateNetwork(args):
     _DEEPLOYSTATEDIR = os.path.join(args.dumpdir, "deeployStates")
 
     deployer = mapDeployer(platform, graph, inputTypes, deeployStateDir = _DEEPLOYSTATEDIR, inputOffsets = inputOffsets)
+    deployer.encrypt = args.encrypt
 
     log.debug(f"Deployer: {deployer}")
 

@@ -4,9 +4,9 @@
 
 import hashlib
 import math
-from typing import Dict, Tuple
+from typing import Dict, List, Tuple
 
-from Deeploy.DeeployTypes import NetworkContext, NodeTemplate, OperatorRepresentation, VariableBuffer, TransientBuffer, ConstantBuffer
+from Deeploy.DeeployTypes import CodeSnippet, NetworkContext, NodeTemplate, OperatorRepresentation, VariableBuffer, TransientBuffer, ConstantBuffer
 from Deeploy.TilingExtension.AsyncDma import AsyncDma, DirectionWaitingStrategy, DmaDirection, Future
 
 counter = 0
@@ -14,18 +14,45 @@ counter = 0
 hash_counter = {}
 
 
+class _CryptoSwitchTemplate(NodeTemplate):
+    """Renders `encTemplate` when the network is encrypted (OpenTitan mailbox transfers),
+    `plainTemplate` otherwise (original Deeploy mchan transfers).
+
+    The choice is made at render time from `MchanChannelFuture.encrypt`, which `MchanDma.transfer`
+    sets from the NetworkContext: futures do not get the context, but they are always rendered
+    after the transfers of their node have been generated.
+    """
+
+    def __init__(self, encTemplate: str, plainTemplate: str):
+        super().__init__(encTemplate)
+        self._plainTemplate = NodeTemplate(plainTemplate)
+
+    def generate(self, operatorRepresentation = {}, **kwargs) -> str:
+        if MchanChannelFuture.encrypt:
+            return super().generate(operatorRepresentation, **kwargs)
+        return self._plainTemplate.generate(operatorRepresentation, **kwargs)
+
+
 class MchanChannelFuture(Future):
 
-    _initTemplate = NodeTemplate("")
+    # Set by MchanDma.transfer from ctxt.encrypt
+    encrypt = False
+
+    # Encrypted: transfers are synchronous (wait_for_idma_transfer), so the futures are empty
+    _initTemplate = _CryptoSwitchTemplate("", "uint32_t ${name} = (uint32_t) -1;")
 
     _deinitTemplate = NodeTemplate("")
 
-    _allocTemplate = NodeTemplate("")
+    _allocTemplate = _CryptoSwitchTemplate("", "${name} = mchan_channel_alloc();")
 
-    _waitTemplate = NodeTemplate("""
-
+    _waitTemplate = _CryptoSwitchTemplate(
+        "", """
+if (${name} <= MCHAN_CHANNEL_ID_MAX) {
+    mchan_channel_wait(${name});
+    mchan_channel_free(${name});
+}
 """)
-    
+
 
 def calcola_sha256(testo):
     testo_in_byte = testo.encode('utf-8')
@@ -74,10 +101,27 @@ class MchanDma(AsyncDma):
                         wait_for_idma_transfer();
                         """),
     }
+    # Original Deeploy mchan templates, used when the network is not encrypted
+    _plainTransferTemplates = {
+        1: NodeTemplate("mchan_transfer_1d(${cmd}, ${loc}, ${ext});"),
+        2: NodeTemplate("mchan_transfer_2d_ext_strided(${cmd}, ${loc}, ${ext}, ${size_1d}, ${stride_2d});"),
+    }
     _waitingStrategy = DirectionWaitingStrategy(MchanChannelFuture, "channel")
 
     def __init__(self, transferTemplates: Dict[int, NodeTemplate] = _transferTemplates) -> None:
         super().__init__(transferTemplates)
+
+    def transfer(self, ctxt: NetworkContext, externalBuffer: VariableBuffer, localBuffer: VariableBuffer,
+                 shape: Tuple[int, ...], strideExt: Tuple[int, ...], strideLoc: Tuple[int, ...],
+                 direction: DmaDirection, future: Future) -> List[CodeSnippet]:
+        encrypt = getattr(ctxt, "encrypt", False)
+        MchanChannelFuture.encrypt = encrypt
+        if encrypt:
+            return super().transfer(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction, future)
+
+        self.checkTransfer(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction)
+        opRepr = self.transferOpRepr(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction, future)
+        return [CodeSnippet(self._plainTransferTemplates[len(shape)], opRepr)]
 
     def checkTransfer(self, ctxt: NetworkContext, externalBuffer: VariableBuffer, localBuffer: VariableBuffer,
                       shape: Tuple[int, ...], strideExt: Tuple[int, ...], strideLoc: Tuple[int, ...],
@@ -120,7 +164,14 @@ class MchanDma(AsyncDma):
 
         operatorRepresentation["size"] = mchanTransferSize
 
-        
+        if not getattr(ctxt, "encrypt", False):
+            # Plain network: original Deeploy mchan representation, no OpenTitan fields
+            if transferRank == 2:
+                operatorRepresentation["size_1d"] = shape[1]
+                operatorRepresentation["stride_2d"] = strideExt[0]
+            return operatorRepresentation
+
+
 
         '''
 

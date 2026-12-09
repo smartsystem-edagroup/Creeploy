@@ -123,8 +123,9 @@ def generateTestNetworkHeader(deployer: NetworkDeployer) -> str:
     #include <stdint.h>
     #include <stdlib.h>
     """
-    # Carfield cluster (PULP): no platform includes in the header (no bsp/ram.h, DeeployPULPMath.h, ...)
-    if not isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper)):
+    isPULP = isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper))
+    # Encrypted network on the Carfield cluster: no platform includes in the header (no bsp/ram.h, DeeployPULPMath.h, ...)
+    if not (isPULP and deployer.encrypt):
         retStr += deployer.generateIncludeString()
     if isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper)):
         retStr += """
@@ -151,8 +152,8 @@ def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: C
     retStr = ""
 
     isPULP = isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper))
-    if isPULP:
-        # Carfield cluster: only the headers actually available there (no bsp/ram.h, dory_mem.h, ...).
+    if isPULP and deployer.encrypt:
+        # Encrypted network on the Carfield cluster: only the headers actually available there (no bsp/ram.h, dory_mem.h, ...).
         # cl_task is the cluster -> OpenTitan transfer descriptor, at a fixed address in the cluster TCDM.
         retStr += """#include <math.h>
 #include <stdio.h>
@@ -207,17 +208,14 @@ def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: C
         retStr += deployer.generateInferenceInitializationCode()
 
     retStr += deployer.generateFunction(verbosityCfg)
-    if isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper)):
-        # retStr += """
-        # }
-
-        # void InitNetwork(){
-        # """
+    if isPULP:
         retStr += """
         }
 
         void InitNetwork(){
-        
+        """
+        if deployer.encrypt:
+            retStr += """
             mailbox_send(1, 0, 16);
             mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
             wait_for_idma_transfer();
@@ -225,7 +223,7 @@ def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: C
             mailbox_send(1,0,48);
             mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
             wait_for_idma_transfer();
-        """
+            """
     else:
         retStr += """
         }

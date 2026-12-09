@@ -41,9 +41,11 @@ def generate_network(config: DeeployTestConfig, skip: bool = False) -> None:
         config.test_dir,
         "-p",
         config.platform,
-        # "-enc",
-        # config.enc
     ]
+
+    # Enable the CryptONNX pipeline
+    if config.enc:
+        cmd.append("-e")
 
     # Add verbosity flags
     if config.verbose > 0:
