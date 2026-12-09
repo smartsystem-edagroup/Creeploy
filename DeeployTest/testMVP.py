@@ -20,6 +20,7 @@ from testUtils.testRunner import TestGeneratorArgumentParser
 from testUtils.tilingUtils import DBOnlyL3Tiler, DBTiler, SBTiler
 from testUtils.typeMapping import inferTypeAndOffset
 
+from Deeploy.CryptONNXPipeline import createEncryptor
 from Deeploy.DeeployTypes import CodeGenVerbosity, NetworkDeployer, ONNXLayer
 from Deeploy.EngineExtension.NetworkDeployers.EngineColoringDeployer import EngineColoringDeployerWrapper
 from Deeploy.Logging import DEFAULT_LOGGER as log
@@ -94,10 +95,9 @@ def setupDeployer(graph: gs.Graph, memoryHierarchy: MemoryHierarchy, defaultTarg
                            deeployStateDir = _DEEPLOYSTATEDIR,
                            inputOffsets = inputOffsets,
                            scheduler = _mockScheduler)
-    # TODO(roadmap phase 1): the deployer does not read this flag yet
-    if args.encrypt:
-        raise NotImplementedError("-e: the CryptONNX pipeline is not ported yet")
     deployer.encrypt = args.encrypt
+    if args.encrypt:
+        deployer.encryptor = createEncryptor(args.keys)
 
     # Make the deployer engine-color-aware
     if args.platform == "Siracusa_w_neureka":

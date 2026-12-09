@@ -17,6 +17,7 @@ from testUtils.typeMapping import inferTypeAndOffset, parseDataType
 from Deeploy.AbstractDataTypes import PointerClass
 from Deeploy.CommonExtensions.DataTypes import IntegerDataTypes
 from Deeploy.CommonExtensions.OptimizationPasses.TopologyOptimizationPasses.DebugPasses import EmulateCMSISRequantPass
+from Deeploy.CryptONNXPipeline import createEncryptor
 from Deeploy.DeeployTypes import _NoVerbosity
 from Deeploy.Logging import DEFAULT_LOGGER as log
 from Deeploy.Targets.CortexM.Platform import CMSISPlatform
@@ -130,10 +131,9 @@ def generateNetwork(args):
     _DEEPLOYSTATEDIR = os.path.join(args.dumpdir, "deeployStates")
 
     deployer = mapDeployer(platform, graph, inputTypes, deeployStateDir = _DEEPLOYSTATEDIR, inputOffsets = inputOffsets)
-    # TODO(roadmap phase 1): the deployer does not read this flag yet
-    if args.encrypt:
-        raise NotImplementedError("-e: the CryptONNX pipeline is not ported yet")
     deployer.encrypt = args.encrypt
+    if args.encrypt:
+        deployer.encryptor = createEncryptor(args.keys)
 
     log.debug(f"Deployer: {deployer}")
 

@@ -94,11 +94,21 @@ class TestGeneratorArgumentParser(argparse.ArgumentParser):
                           action = 'store_true',
                           default = False,
                           help = 'Enable the CryptONNX pipeline (encrypted weights, HMAC, OpenTitan transfers)\n')
+        self.add_argument('--keys',
+                          metavar = '<file>',
+                          dest = 'keys',
+                          type = str,
+                          default = None,
+                          help = 'Key file of the CryptONNX pipeline, required with -e: two lines '
+                          '"aes_key = <64 hex digits>" and "hmac_key = <64 hex digits>"\n')
 
         self.args = None
 
     def parse_args(self, args = None, namespace = None) -> argparse.Namespace:
         self.args = super().parse_args(args, namespace)
+
+        if self.args.encrypt and self.args.keys is None:
+            self.error("-e requires --keys <file>")
 
         # Install logger based on verbosity level
         if self.args.verbose > 2:

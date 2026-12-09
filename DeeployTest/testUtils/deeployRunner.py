@@ -54,6 +54,13 @@ class DeeployRunnerArgumentParser(argparse.ArgumentParser):
                           default = False,
                           help = 'Enable the CryptONNX pipeline (encrypted weights, HMAC, OpenTitan transfers). '
                           'Without it the plain network is generated\n')
+        self.add_argument('--keys',
+                          metavar = '<file>',
+                          dest = 'keys',
+                          type = str,
+                          default = None,
+                          help = 'Key file of the CryptONNX pipeline, required with -e: two lines '
+                          '"aes_key = <64 hex digits>" and "hmac_key = <64 hex digits>"\n')
 
         self.add_argument('-t',
                           metavar = '<dir>',
@@ -186,6 +193,9 @@ class DeeployRunnerArgumentParser(argparse.ArgumentParser):
 
         self.args = super().parse_args(args, namespace)
 
+        if self.args.encrypt and self.args.keys is None:
+            self.error("-e requires --keys <file>")
+
         if self.args.verbose > 2:
             coloredlogs.install(level = 'DEBUG', logger = log, fmt = DETAILED_FILE_LOG_FORMAT)
         elif self.args.verbose > 1:
@@ -225,6 +235,9 @@ def create_config_from_args(args: argparse.Namespace,
 
     # Prepare generation args
     gen_args_list = []
+
+    if args.keys is not None:
+        gen_args_list.extend(["--keys", os.path.abspath(args.keys)])
 
     if args.input_type_map:
         gen_args_list.append("--input-type-map")

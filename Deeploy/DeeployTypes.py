@@ -517,6 +517,18 @@ class _ReferenceBuffer(VariableBuffer):
         return self.__str__()
 
 
+class HmacAssociation():
+    """Links an encrypted ConstantBuffer to the ConstantBuffers of its HMAC and IV (CryptONNX pipeline)
+
+    """
+
+    def __init__(self, buffer: str, hmac: str, iv: str, size: int):
+        self.buffer = buffer  #: str: Name of the encrypted buffer
+        self.hmac = hmac  #: str: Name of the buffer holding the HMAC-SHA256 over IV || ciphertext
+        self.iv = iv  #: str: Name of the buffer holding the AES-CTR IV
+        self.size = size  #: int: Size of the encrypted buffer in bytes
+
+
 class NetworkContext():
     """The global context of the compiler. This object holds all the typing inferred in the type-checking passes within
     the respective buffers. It holds all hoisted transient buffers, struct buffers, and global definitions.
@@ -530,17 +542,33 @@ class NetworkContext():
                  transientBuffer: Type[TransientBuffer],
                  globalObjects: Optional[OrderedDict] = None,
                  localObjects: Optional[OrderedDict] = None,
+                 hmacAssociations: Optional[List[HmacAssociation]] = None,
                  name: str = 'DeeployNetwork'):
         self.globalObjects = globalObjects if globalObjects is not None else OrderedDict()
         self.localObjects = localObjects if localObjects is not None else OrderedDict()
+        self.hmacAssociations = hmacAssociations if hmacAssociations is not None else [
+        ]  #: List[HmacAssociation]: Encrypted buffers with their HMAC and IV (CryptONNX pipeline)
         self.VariableBuffer = variableBuffer
         self.ConstantBuffer = constantBuffer
         self.StructBuffer = structBuffer
         self.TransientBuffer = transientBuffer
         self.name = name
+        self.encrypt = False  #: bool: CryptONNX pipeline enabled (set from NetworkContainer.encrypt)
+        self.encryptor = None  #: EncryptorHandle: encryptor of the CryptONNX pipeline (set from NetworkContainer.encryptor)
+
+        # Shared by shallow copies (copy()), so that ids stay unique; the deep copies of the parser's backtracking
+        # restore it together with the buffers
+        self._nextTensorId = [0]  #: List[int]: Next id to assign to a buffer added to the context
 
         self._maxDynamicSize = {}  #: int: Maximum dynamic memory size occupied by live buffers at any point in time
         self._dynamicSize = {}  #: int: Current dynamic memory size occupied by live buffers
+
+    def addHmacAssociation(self, buffer: str, hmac: str, iv: str, size: int):
+        """Registers the HMAC and the IV of an encrypted buffer, replacing an earlier registration of the same buffer
+
+        """
+        self.hmacAssociations = [a for a in self.hmacAssociations if a.buffer != buffer]
+        self.hmacAssociations.append(HmacAssociation(buffer, hmac, iv, size))
 
     def dealiasBuffer(self, name: str) -> str:
         """Function to find the underlying aliased VariableBuffer
@@ -730,6 +758,10 @@ class NetworkContext():
                 raise KeyError(f'Buffername {obj.name} was already in the global context!')
         else:
             raise ValueError("Expected either local or global context")
+
+        # Progressive buffer id: the CryptONNX pipeline uses it as transfer id towards OpenTitan
+        obj.id = self._nextTensorId[0]
+        self._nextTensorId[0] += 1
 
     def lookup(self, name: str, _id: str = "") -> Union[VariableBuffer, GlobalDefinition]:
         """Returns the VariableBuffer or GlobalDefinition registered under a given name
@@ -1150,6 +1182,32 @@ class NodeParser():
 
         return ctxt
 
+    @classmethod
+    def parseHmac(cls, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
+        """DONT OVERRIDE - hoists the HMAC and IV constants that CryptONNX attached to the node's encrypted inputs
+
+        Parameters
+        ----------
+        ctxt : NetworkContext
+            Current NetworkContext
+        node : gs.Node
+            Node whose encrypted inputs should be parsed
+
+        Returns
+        -------
+        NetworkContext
+            Updated NetworkContext
+
+        """
+        for inputNode in node.inputs:
+            if not isinstance(inputNode, gs.Constant):
+                continue
+            for suffix in ("_hmac", "_iv"):
+                name = f"{inputNode.name}{suffix}"
+                if name in node.attrs and not ctxt.is_global(name):
+                    ctxt.hoistConstant(node.attrs[name])
+        return ctxt
+
     @staticmethod
     def _unpack_const(attr) -> Union[int, float]:
         """DON'T OVERRIDE - Helper function to get a Python scalar from an ONNX attribute.
@@ -1207,6 +1265,9 @@ class NodeParser():
             ctxt = ctxt.copy()
             ctxt = self.parseInputs(ctxt, node)
             ctxt = self.parseOutputs(ctxt, node)
+
+        if 'hmac' in node.attrs:
+            ctxt = self.parseHmac(ctxt, node)
 
         return ctxt, True
 
@@ -1384,8 +1445,53 @@ class NodeTypeChecker():
 
         newCtxt = self.typeInferGlobalCtxt(newCtxt, node)
         newCtxt = self.typeInferOutput(newCtxt, node, operatorRepresentation)
+        if 'hmac' in node.attrs:
+            newCtxt = self.typeInferHmacCtxt(newCtxt, node)
+            newCtxt = self.typeInferIvCtxt(newCtxt, node)
+            newCtxt = self.bindHmac(newCtxt, node)
         self.annotateDict(newCtxt, node, operatorRepresentation)
         return (newCtxt, True)
+
+    @staticmethod
+    def _encryptedInputs(node: gs.Node) -> List[gs.Constant]:
+        """Constant inputs of the node that CryptONNX encrypted (the ones with an HMAC attribute)"""
+        return [
+            inputNode for inputNode in node.inputs
+            if isinstance(inputNode, gs.Constant) and f"{inputNode.name}_hmac" in node.attrs
+        ]
+
+    @staticmethod
+    def _typeInferEncryptionConstant(ctxt: NetworkContext, name: str, _type: Type[Pointer]) -> NetworkContext:
+        reference = ctxt.lookup(name)
+        if not isinstance(reference, ConstantBuffer):
+            raise TypeError(f"Expected {name} to be a ConstantBuffer, got {reference}")
+        if not _type.referencedType.checkPromotion(reference.values):
+            raise Exception(f"Can't cast {reference} to {_type}!")
+        ctxt.annotateType(name, _type)
+        return ctxt
+
+    def typeInferHmacCtxt(self, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
+        """Types the HMAC of each encrypted input as uint32_t words (CryptONNX pipeline)"""
+        from Deeploy.CommonExtensions.DataTypes import uint32_t
+        for inputNode in self._encryptedInputs(node):
+            ctxt = self._typeInferEncryptionConstant(ctxt, f"{inputNode.name}_hmac", PointerClass(uint32_t))
+        return ctxt
+
+    def typeInferIvCtxt(self, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
+        """Types the IV of each encrypted input as uint8_t bytes (CryptONNX pipeline)"""
+        from Deeploy.CommonExtensions.DataTypes import uint8_t
+        for inputNode in self._encryptedInputs(node):
+            ctxt = self._typeInferEncryptionConstant(ctxt, f"{inputNode.name}_iv", PointerClass(uint8_t))
+        return ctxt
+
+    def bindHmac(self, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
+        """Registers an HmacAssociation for each encrypted input of the node (CryptONNX pipeline)"""
+        for inputNode in self._encryptedInputs(node):
+            buffer = ctxt.lookup(inputNode.name)
+            # Shape from the context, not from the gs node: after a broadcast it is the shape of the emitted buffer
+            size = math.prod(buffer.shape) * buffer._type.referencedType.typeWidth // 8
+            ctxt.addHmacAssociation(buffer.name, f"{buffer.name}_hmac", f"{buffer.name}_iv", size)
+        return ctxt
 
     def signature(self) -> str:
         input_types_str = ", ".join([_type.referencedType.typeName for _type in self.input_types])
@@ -1928,19 +2034,32 @@ class ONNXLayer():
             elif ctxt.is_global(node.name):
                 ctxt.globalObjects[node.name].shape = newShape
                 if isinstance(ctxt.globalObjects[node.name], ConstantBuffer):
+                    const = ctxt.globalObjects[node.name]
 
                     # If the number of elements is equal, reshape
-                    if np.prod(ctxt.globalObjects[node.name].values.shape) == np.prod(newShape):
-                        ctxt.globalObjects[node.name].values.reshape(newShape)
+                    # (the byte order does not change, so a ciphertext stays valid)
+                    if np.prod(const.values.shape) == np.prod(newShape):
+                        const.values.reshape(newShape)
                     # The number of elements SHOULD be lower, and we broadcast
                     else:
+                        ivName = f"{node.name}_iv"
                         try:
-                            ctxt.globalObjects[node.name].values = np.broadcast_to(ctxt.globalObjects[node.name].values,
-                                                                                   newShape)
-                        except:
+                            if ivName in ctxt.globalObjects:
+                                # Encrypted constant: decrypt, broadcast the plaintext, re-encrypt everything
+                                encryptor = ctxt.encryptor.encryptor
+                                iv = ctxt.globalObjects[ivName].values.tobytes()
+                                const.values = encryptor.broadcast_encrypted(const.values, iv, newShape)
+                                # The ciphertext changed: recompute the HMAC over IV || new ciphertext
+                                hmacName = f"{node.name}_hmac"
+                                if hmacName in ctxt.globalObjects:
+                                    digest = encryptor._compute_hmac(iv, const.values)
+                                    ctxt.globalObjects[hmacName].values = np.frombuffer(digest,
+                                                                                        dtype = np.uint32).copy()
+                            else:
+                                const.values = np.broadcast_to(const.values, newShape)
+                        except Exception as e:
                             raise RuntimeError(
-                                f"Could not broadcast {node.name} from {ctxt.globalObjects[node.name].values.shape} to {newShape}!"
-                            )
+                                f"Could not broadcast {node.name} from {const.values.shape} to {newShape}!") from e
 
             else:
                 raise KeyError(f'Expected node {node.name} to be in context!')
@@ -2476,6 +2595,8 @@ class NetworkContainer():
 
         self.inputTypes = inputTypes
         self.name = name
+        self.encrypt = False  #: bool: Enable the CryptONNX pipeline (encrypted weights, HMAC, OpenTitan transfers)
+        self.encryptor = None  #: ONNXEncryptor: Encryptor of the CryptONNX pipeline, required when encrypt is set
 
         self.ctxt = NetworkContext(variableBuffer = self.Platform.VariableBuffer,
                                    constantBuffer = self.Platform.ConstantBuffer,
@@ -2645,6 +2766,10 @@ class NetworkContainer():
                                    constantBuffer = self.Platform.ConstantBuffer,
                                    structBuffer = self.Platform.StructBuffer,
                                    transientBuffer = self.Platform.TransientBuffer)
+        self.ctxt.encrypt = self.encrypt
+        if self.encrypt:
+            from Deeploy.CryptONNXPipeline import EncryptorHandle
+            self.ctxt.encryptor = EncryptorHandle(self.encryptor)
 
         log.debug(" - Create IO Bindings")
         self.ctxt = self._createIOBindings(self.ctxt, self.graph)
@@ -2662,6 +2787,15 @@ class NetworkContainer():
 
         log.debug(" - Parse and Type Check Network")
         start_time = time.perf_counter()
+
+        # Add the session keys (set on the graph by the CryptONNX pipeline) to the NetworkContext
+        if self.encrypt:
+            from Deeploy.CommonExtensions.DataTypes import uint32_t
+            for keyName in ("aes_key", "hmac_key"):
+                keyTensor = gs.Constant(name = keyName,
+                                        values = np.frombuffer(bytes.fromhex(getattr(self.graph, keyName)),
+                                                               dtype = np.uint32).copy())
+                ctxt.hoistConstant(keyTensor, _type = PointerClass(uint32_t))
 
         iteration_main = 0
         iteration_sub = 0
@@ -3148,6 +3282,14 @@ class NetworkContainer():
                     if hasattr(gObject._type, "referencedType"):
                         tensor.doc_string += f"Reference Type: {gObject._type.referencedType.typeName}"
 
+        # Session keys of the CryptONNX pipeline
+        # (read through vars(): getattr on a missing attribute makes graphsurgeon log an error)
+        for keyName in ("aes_key", "hmac_key"):
+            if vars(self.graph).get(keyName):
+                entry = model.metadata_props.add()
+                entry.key = keyName
+                entry.value = str(vars(self.graph)[keyName])
+
         convert_model_to_external_data(model, location = fileName + _dataExtension)
         onnx.save(model, absoluteOnnxPath)
 
@@ -3441,6 +3583,13 @@ class NetworkDeployer(NetworkContainer):
 
         log.info("- Perform Graph Lowering")
         self.graph = self.lower(self.graph)  # This lowers the graph to a deployable format
+
+        if self.encrypt:
+            if self.encryptor is None:
+                raise ValueError("The CryptONNX pipeline needs an encryptor: set NetworkContainer.encryptor")
+            from Deeploy.CryptONNXPipeline import encryptGraph
+            log.info("- Encrypt Graph (CryptONNX)")
+            self.graph = encryptGraph(self.graph, self.encryptor)
 
         log.info(f"> Export State {_middlewarePostLoweringFilename}[.onnx|.pkl]")
         self.exportDeeployState(self.deeployStateDir, _middlewarePostLoweringFilename)
