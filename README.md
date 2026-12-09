@@ -146,6 +146,9 @@ Use the Deeploy deployment flow for the target platform to generate and compile 
 
 The generated network code and the OpenTitan firmware must be deployed together to enable OpenTitan-managed DMA transfers and runtime encryption and decryption.
 
+<img width="1448" height="1086" alt="image" src="https://github.com/user-attachments/assets/37800e77-ded1-470f-ac2e-d09375d72624" />
+
+
 ## Documentation
 
 - [Original Deeploy repository](https://github.com/pulp-platform/Deeploy)
