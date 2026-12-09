@@ -13,7 +13,7 @@
 	url = https://github.com/ARM-software/CMSIS-NN.git
 [submodule "Deeploy/CryptONNX"]
 	path = Deeploy/CryptONNX
-	url = https://github.com/GinoLas/CryptONNX.git
+	url = https://github.com/smartsystem-edagroup/ONNXEncryptor
 [submodule "opentitan"]
 	path = opentitan
 	url = https://github.com/smartsystem-edagroup/opentitan
