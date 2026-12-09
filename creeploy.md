@@ -112,7 +112,21 @@ pip install -e .
 
 The target-specific toolchains and simulation environments are also required to compile and execute the generated code.
 
-Refer to the original Deeploy documentation for instructions on setting up the compiler environment.
+Refer to the original [Deeploy documentation](https://pulp-platform.github.io/Deeploy/) for instructions on setting up the compiler environment.
+
+### Neural Network Code Generation
+
+For this project, neural network source files (`.c` and `.h`) must be generated using the following Deeploy runner:
+
+```bash
+deeployRunner_tiled_siracusa.py
+```
+
+This runner has been adapted to generate neural network code targeting a standalone PULP cluster operating without a Fabric Controller (FC).
+
+In addition, it integrates the custom DMA calls introduced in Creeploy, enabling memory transfers to be offloaded to the OpenTitan DMA engine instead of the internal PULP cluster DMA (Mchan). These custom calls also support secure data transfers, allowing OpenTitan to perform encryption and decryption at runtime when required.
+
+Using this specific runner ensures that the generated neural network code is compatible with both the target hardware architecture and the dedicated OpenTitan runtime firmware provided within this repository.
 
 ### Build the OpenTitan Firmware
 
