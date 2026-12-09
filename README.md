@@ -1,138 +1,170 @@
-<div align="center">
+# Creeploy: Secure DNN Deployment on Heterogeneous SoCs
 
-  <img src="docs/_static/DeeployLogoGreen.svg" alt="Logo" width="300">
+Creeploy extends [Deeploy](https://github.com/pulp-platform/Deeploy), an ONNX-to-C compiler for heterogeneous Systems-on-Chip (SoCs), to support secure Deep Neural Network (DNN) deployment on the **Astral platform** through the integration of **OpenTitan**.
 
-# Deeploy: DNN Compiler for Heterogeneous SoCs
-</div>
+The project extends the original Deeploy compilation flow by introducing OpenTitan-managed DMA transfers and runtime cryptographic operations, enabling data confidentiality across secure and non-secure memory domains during neural network execution.
 
-![PyPI](https://img.shields.io/pypi/v/deeploy-pulp)[![Documentation Status](https://img.shields.io/github/deployments/pulp-platform/Deeploy/github-pages?logo=readthedocs&logoColor=white&label=Docs
-)](https://pulp-platform.github.io/Deeploy/)
-[![CI](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-deeploy.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-deeploy.yml)
-[![Deeploy Docker](https://github.com/pulp-platform/Deeploy/actions/workflows/docker-build-deeploy.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/docker-build-deeploy.yml)
-[![GitHub last commit](https://img.shields.io/github/last-commit/pulp-platform/Deeploy)](#)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
-![](https://img.shields.io/badge/Provided_by_PULP_Platform-24AF4B)
+## Main Features
 
-Deeploy is an ONNX-to-C compiler that generates low-level optimized C Code for multi-cluster, heterogeneous SoCs. Its goal is to enable configurable deployment flows from a bottom-up compiler perspective, modeling target hardware in a fine-grained and modular manner.
+- **OpenTitan DMA offloading:** generation of neural network code that relies on the OpenTitan DMA engine instead of the internal PULP cluster DMA (Mchan) for selected memory transfers.
+- **Secure DMA transfers:** optional encryption and decryption of data transferred between secure and non-secure memory regions.
+- **Runtime cryptographic operations:** cryptographic processing is delegated to OpenTitan and performed during neural network execution.
+- **Compiler and firmware integration:** a modified Deeploy compilation flow supported by dedicated OpenTitan runtime firmware.
+- **Astral platform support:** integration of secure data movement into the heterogeneous computing architecture of Astral.
 
-Deeploy is developed as part of the PULP project, a joint effort between ETH Zurich and the University of Bologna.
+## Architecture and Implementation
 
-## Documentation & Tutorials
+Creeploy consists of two main components: a modified version of the Deeploy compiler and dedicated firmware running on OpenTitan.
 
-You can find the documentation at the following links:
-- [Devel Branch Docs](https://pulp-platform.github.io/Deeploy/branch/devel/)
-- [Main Branch Docs](https://pulp-platform.github.io/Deeploy/)
+### 1. Deeploy Compiler Extensions
 
-A DeepWiki generated documentation is availabe [here](https://deepwiki.com/pulp-platform/Deeploy).
+In the original PULP-based deployment flow, the cluster DMA controller (Mchan) handles memory transfers required during neural network execution.
 
-## Getting started
+Creeploy extends the code generation process to redirect selected DMA operations to the OpenTitan DMA engine. The generated C code contains the corresponding runtime calls required to offload data movement to OpenTitan.
 
-Download the repository and its submodules:
+This allows memory transfers associated with neural network execution to be managed by OpenTitan while computational kernels continue to execute on the PULP cluster.
+
+### 2. Secure Data Transfers
+
+In addition to conventional DMA transfers, Creeploy introduces support for secure data movement.
+
+Each transfer offloaded to OpenTitan can optionally involve cryptographic processing, depending on the security requirements of the transferred data.
+
+For secure transfers:
+
+- **Secure to non-secure memory:** data is encrypted before being written to non-secure memory.
+- **Non-secure to secure memory:** encrypted data is decrypted before being made available in secure memory.
+
+Encryption and decryption are performed at runtime by OpenTitan rather than by the computational kernels running on the PULP cluster.
+
+This mechanism allows sensitive neural network data to be stored in encrypted form in non-secure memory and recovered in plaintext within the secure memory domain when required for computation.
+
+Both conventional and secure DMA transfers are supported, allowing cryptographic processing to be applied selectively.
+
+### 3. OpenTitan Runtime Firmware
+
+The repository includes a dedicated [OpenTitan fork](https://github.com/smartsystem-edagroup/opentitan) as a Git submodule.
+
+Within this submodule, the `aes_trash_test` directory contains the firmware implementation required to support the runtime functionalities introduced in Creeploy.
+
+The firmware is responsible for:
+
+- Handling DMA requests issued by the generated neural network code.
+- Managing data transfers through the OpenTitan DMA engine.
+- Performing encryption and decryption for secure transfers.
+- Providing the runtime support required by the modified Deeploy compilation flow.
+
+The firmware must be compiled and executed on OpenTitan to enable the OpenTitan-based DMA functionalities during neural network execution.
+
+Despite its name, `aes_trash_test` provides the firmware-side implementation supporting the secure deployment flow.
+
+## Deployment Flow
+
+The overall deployment flow consists of the following steps:
+
+1. An ONNX neural network is provided to Creeploy.
+2. The compiler generates optimized C code for the target platform.
+3. Selected DMA operations are mapped to OpenTitan instead of Mchan.
+4. The generated network is compiled for the target computing platform.
+5. The OpenTitan runtime firmware is compiled and executed on OpenTitan.
+6. During inference, the PULP cluster executes the computational kernels, while OpenTitan handles the offloaded DMA requests and performs cryptographic operations when required.
+
+The compiler and the OpenTitan firmware operate together to provide secure data movement during neural network execution.
+
+## Repository Structure
+
+| Directory | Description |
+|---|---|
+| `Deeploy/` | Compiler implementation, including the code generation extensions. |
+| `DeeployTest/` | Neural network tests and deployment runners. |
+| `TargetLibraries/` | Target-specific computational kernels and runtime libraries. |
+| `opentitan/` | OpenTitan Git submodule containing the runtime firmware. |
+| `docs/` | Compiler documentation. |
+| `toolchain/` | Target-specific toolchain configuration. |
+| `scripts/` | Auxiliary scripts. |
+
+## Getting Started
+
+### Clone the Repository
+
+Clone Creeploy and initialize its Git submodules:
+
+```bash
+git clone --recursive https://github.com/smartsystem-edagroup/Creeploy.git
+cd Creeploy
 ```
-git clone https://github.com/pulp-platform/Deeploy.git && cd Deeploy
+
+If the repository has already been cloned, initialize and update the submodules with:
+
+```bash
 git submodule update --init --recursive
 ```
 
-Installing Deeploy is as simple as running:
-```
+The OpenTitan submodule is required to build the firmware supporting the extended DMA functionalities.
+
+### Install Creeploy
+
+Install the modified Deeploy compiler in editable mode:
+
+```bash
 pip install -e .
 ```
-However, to run the code generated by Deeploy on a certain target, you need the toolchains and the simulators associated with this platform.
 
-We provide a Docker container where Deeploy works Out-of-the-Box (*i.e.* with all the dependencies pre-installed). To pull the docker image, run:
-```
-docker pull ghcr.io/pulp-platform/deeploy:main
-```
-Then you can create and start the container in interactive mode with:
-```
-docker run -it --name deeploy_main -v $(pwd):/app/Deeploy ghcr.io/pulp-platform/deeploy:main
-```
-Install Deeploy inside the container in editable mode:
-```
-cd Deeploy
-pip install -e .
-```
-Congratulations, you installed Deeploy and its dependencies! Now, to test your installation let's run one simple test on each platform with the following commands:
-```
-cd DeeployTest
-python deeployRunner_generic.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_cortexm.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_mempool.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_snitch.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_tiled_snitch.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_siracusa.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_tiled_siracusa.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_tiled_siracusa_w_neureka.py -t ./Tests/Kernels/Integer/Add/Regular
-python deeployRunner_softhier.py -t ./Tests/Kernels/Integer/Add/Regular --toolchain=GCC
-python deeployRunner_chimera.py -t ./Tests/Kernels/Integer/Add/Regular
+The target-specific toolchains and simulation environments are also required to compile and execute the generated code.
+
+Refer to the original [Deeploy documentation](https://pulp-platform.github.io/Deeploy/) for instructions on setting up the compiler environment.
+
+### Neural Network Code Generation
+
+For this project, neural network source files (`.c` and `.h`) must be generated using the following Deeploy runner:
+
+```bash
+deeployRunner_tiled_siracusa.py
 ```
 
-To restart and connect to the container, run:
-```
-docker start -i deeploy_main
-cd Deeploy
+This runner has been adapted to generate neural network code targeting a standalone PULP cluster operating without a Fabric Controller (FC).
+
+In addition, it integrates the custom DMA calls introduced in Creeploy, enabling memory transfers to be offloaded to the OpenTitan DMA engine instead of the internal PULP cluster DMA (Mchan). These custom calls also support secure data transfers, allowing OpenTitan to perform encryption and decryption at runtime when required.
+
+Using this specific runner ensures that the generated neural network code is compatible with both the target hardware architecture and the dedicated OpenTitan runtime firmware provided within this repository.
+
+### Build the OpenTitan Firmware
+
+Navigate to the OpenTitan submodule:
+
+```bash
+cd opentitan
 ```
 
-You can find the ONNX file in `DeeployTest/Tests/Kernels/Integer/Add/Regular`, to visualize it, you can use [Netron](https://netron.app/). You can also find the generated code for the platform X in `TEST_X` in `DeeployTest` and you should notice that the generated code for the `Add` test is very simple. However, this gets more complex when you add tiling. Let's generate the code for a single layer but using tiling this time:
-```
-python deeployRunner_tiled_siracusa.py -t Tests/Kernels/Integer/MatMul/Regular --cores=8 --l1=16000
-```
-Now you can open the generated code in `DeeployTest/TEST_SIRACUSA/Tests/testMatMul/Network.c` and see how we executed a tiled layer.
+Locate the `aes_trash_test` directory and build the corresponding firmware using the OpenTitan build environment.
 
-## Supported Platforms
+The resulting firmware must be loaded and executed on OpenTitan before running a neural network that relies on the extended DMA functionalities.
 
-| **Platform**           | **Hardware**                                                                                     | **Simulator**                                                  | **CI Status**
-| ---------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ---------------
-| **Generic CPU**        | Your laptop CPU :)                                                                               | Host                                                           | [![CI • Generic](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-generic.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-generic.yml)
-| **CortexM Processors** | [Documentation](https://www.arm.com/products/silicon-ip-cpu/cortex-m/cortex-m4)                  | [QEMU](https://www.qemu.org/)                                  | [![CI • Cortex-M](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-cortexm.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-cortexm.yml)
-| **MemPool + ITA**      | [Mempool paper](https://arxiv.org/abs/2303.17742), [ITA paper](https://arxiv.org/abs/2307.03493) | [Banshee](https://github.com/pulp-platform/banshee)            | [![CI • Mempool](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-mempool.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-mempool.yml)
-| **Siracusa**           | [Siracusa paper](https://arxiv.org/abs/2312.14750)                                               | [GVSoC](https://github.com/gvsoc/gvsoc)                        | [![CI • Siracusa](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-siracusa.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-siracusa.yml) [![CI • Siracusa (Tiled)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-siracusa-tiled.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-siracusa-tiled.yml) [![CI • Siracusa + Neureka (Tiled)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-siracusa-neureka-tiled.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-siracusa-neureka-tiled.yml)
-| **Snitch Cluster**     | [Snitch paper](https://arxiv.org/abs/2002.10143)                                                 | [GVSoC](https://github.com/gvsoc/gvsoc)                        | [![CI • Snitch](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-snitch.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-snitch.yml) [![CI • Snitch (Tiled)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-snitch-tiled.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-snitch-tiled.yml)
-| **SoftHier**           | [Repo](https://github.com/gvsoc/gvsoc/tree/soft_hier_release)                                    | [GVSoC](https://github.com/gvsoc/gvsoc/tree/soft_hier_release) | [![CI • SoftHier](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-softhier.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-softhier.yml)
-| **Chimera**            | [Repo](https://github.com/pulp-platform/chimera)                                                 | [GVSoC](https://github.com/gvsoc/gvsoc)                        | [![CI • Chimera](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-chimera.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-chimera.yml)
-| **GAP9**            | [Repo](https://github.com/pulp-platform/gap-sdk)                                                 | [GVSoC](https://github.com/pulp-platform/gap-sdk)                        | [![CI • GAP9](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-gap9.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-gap9.yml) [![CI • GAP9 (Tiled)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-gap9-tiled.yml/badge.svg)](https://github.com/pulp-platform/Deeploy/actions/workflows/ci-platform-gap9-tiled.yml)
+### Generate and Execute a Neural Network
 
+Use the Deeploy deployment flow for the target platform to generate and compile the neural network.
+
+The generated network code and the OpenTitan firmware must be deployed together to enable OpenTitan-managed DMA transfers and runtime encryption and decryption.
+
+## Documentation
+
+- [Original Deeploy repository](https://github.com/pulp-platform/Deeploy)
+- [Deeploy documentation](https://pulp-platform.github.io/Deeploy/)
+- [OpenTitan project](https://github.com/lowRISC/opentitan)
+- [OpenTitan documentation](https://opentitan.org/book/)
+- [Creeploy OpenTitan fork](https://github.com/smartsystem-edagroup/opentitan)
+
+## Acknowledgements
+
+Creeploy builds upon Deeploy, developed within the PULP project, a joint effort between ETH Zurich and the University of Bologna, and OpenTitan, an open-source silicon Root of Trust project.
 
 ## Publications
 
-If you use Deeploy in your work or research, you can cite us with:
+For research based on the original Deeploy compiler, please refer to the following publications:
 
-### ESWEEK 2024: Deeploy: Enabling Energy-Efficient Deployment of Small Language Models On Heterogeneous Microcontrollers
-```
-@article{schererDeeployEnablingEnergyEfficient2024,
-  title = {Deeploy: {{Enabling Energy-Efficient Deployment}} of {{Small Language Models}} on {{Heterogeneous Microcontrollers}}},
-  shorttitle = {Deeploy},
-  author = {Scherer, Moritz and Macan, Luka and Jung, Victor J. B. and Wiese, Philip and Bompani, Luca and Burrello, Alessio and Conti, Francesco and Benini, Luca},
-  year = {2024},
-  month = nov,
-  journal = {IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems},
-  volume = {43},
-  number = {11},
-  pages = {4009--4020},
-  issn = {1937-4151},
-  doi = {10.1109/TCAD.2024.3443718},
-}
-```
-The preprint is available on arXiv @ [arXiv:2408.04413](https://arxiv.org/abs/2408.04413).
-
-### IEEE Design & Test: Toward Attention-based TinyML: A Heterogeneous Accelerated Architecture and Automated Deployment Flow
-```
-@article{WieseTowardAttentionBasedTinyML2025,
-  author={Wiese, Philip and İslamoğlu, Gamze and Scherer, Moritz and Macan, Luka and Jung, Victor J.B. and Burrello, Alessio and Conti, Francesco and Benini, Luca},
-  journal={IEEE Design & Test},
-  title={Toward Attention-based TinyML: A Heterogeneous Accelerated Architecture and Automated Deployment Flow},
-  year={2025},
-  pages={1-1},
-  keywords={Tiny machine learning;Transformers;Memory management;Hardware acceleration;Bandwidth;Registers;Software;Engines;Energy efficiency;Computational modeling;Neural Networks;TinyML;Deployment;Transformers;Accelerators},
-  doi={10.1109/MDAT.2025.3527371}}
-
-```
-The preprint is available on arXiv @ [arXiv:2408.02473](https://arxiv.org/abs/2408.02473).
+- [Deeploy: Enabling Energy-Efficient Deployment of Small Language Models on Heterogeneous Microcontrollers](https://doi.org/10.1109/TCAD.2024.3443718)
+- [Toward Attention-based TinyML: A Heterogeneous Accelerated Architecture and Automated Deployment Flow](https://doi.org/10.1109/MDAT.2025.3527371)
 
 ## License
-All licenses used in this repository are listed under the `LICENSES` folder. Unless specified otherwise in the respective file headers, all code checked into this repository is made available under a permissive license.
-- Most software sources and tool scripts are licensed under the [Apache 2.0 license](https://opensource.org/licenses/Apache-2.0).
-- Some files in the `scripts` directory are licensed under the [MIT license](https://opensource.org/license/mit).
-- Markdown, JSON, text files, pictures, and files in the `DeeployTest/Tests` directory are licensed under the [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0) license (CC BY 4.0).
 
-To extract license information for all files, you can use the [reuse tool](https://reuse.software/) and by running `reuse spdx` in the root directory of this repository.
+Refer to the `LICENSES/` directory and the individual source file headers for licensing information. External submodules retain their respective licenses.
