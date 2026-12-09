@@ -14,3 +14,6 @@
 [submodule "Deeploy/CryptONNX"]
 	path = Deeploy/CryptONNX
 	url = https://github.com/GinoLas/CryptONNX.git
+[submodule "opentitan"]
+	path = opentitan
+	url = https://github.com/smartsystem-edagroup/opentitan
