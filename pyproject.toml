@@ -30,6 +30,7 @@ dependencies = [
 'ortools',
 'plotly',
 'coloredlogs',
+'cryptography',
 'pytest',
 'pytest-xdist',
 ]

@@ -11,3 +11,6 @@
 [submodule "CMSIS-NN"]
 	path = TargetLibraries/CMSIS/third_party/CMSIS-NN
 	url = https://github.com/ARM-software/CMSIS-NN.git
+[submodule "Deeploy/CryptONNX"]
+	path = Deeploy/CryptONNX
+	url = https://github.com/smartsystem-edagroup/ONNXEncryptor

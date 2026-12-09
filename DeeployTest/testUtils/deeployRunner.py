@@ -48,6 +48,13 @@ class DeeployRunnerArgumentParser(argparse.ArgumentParser):
 
         self.tiling_arguments = tiling_arguments
 
+        self.add_argument('-e',
+                          dest = 'encrypt',
+                          action = 'store_true',
+                          default = False,
+                          help = 'Enable the CryptONNX pipeline (encrypted weights, HMAC, OpenTitan transfers). '
+                          'Without it the plain network is generated\n')
+
         self.add_argument('-t',
                           metavar = '<dir>',
                           dest = 'dir',
@@ -269,6 +276,7 @@ def create_config_from_args(args: argparse.Namespace,
         gen_args = gen_args_list,
         verbose = args.verbose,
         debug = args.debug,
+        enc = args.encrypt,
     )
 
     return config

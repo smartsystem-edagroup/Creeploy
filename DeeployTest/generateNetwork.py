@@ -130,6 +130,10 @@ def generateNetwork(args):
     _DEEPLOYSTATEDIR = os.path.join(args.dumpdir, "deeployStates")
 
     deployer = mapDeployer(platform, graph, inputTypes, deeployStateDir = _DEEPLOYSTATEDIR, inputOffsets = inputOffsets)
+    # TODO(roadmap phase 1): the deployer does not read this flag yet
+    if args.encrypt:
+        raise NotImplementedError("-e: the CryptONNX pipeline is not ported yet")
+    deployer.encrypt = args.encrypt
 
     log.debug(f"Deployer: {deployer}")
 
