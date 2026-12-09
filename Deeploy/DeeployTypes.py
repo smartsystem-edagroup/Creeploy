@@ -545,7 +545,6 @@ class NetworkContext():
     the respective buffers. It holds all hoisted transient buffers, struct buffers, and global definitions.
     The context is the source of truth for all code generation in the backend.
     """
-    #ancora
     tensor_id = 0
 
     def __init__(self,
@@ -1497,7 +1496,7 @@ class NodeTypeChecker():
         constant_inputs = list(filter(lambda x : isinstance(x,gs.Constant),node.inputs))
         for input in constant_inputs:
             ctxt_input = ctxt.lookup(input.name)
-            # forma dal contesto, non dal nodo gs: dopo un broadcast è quella del buffer emesso
+            # take the shape from the context, not from the gs node: after a broadcast it is the shape of the emitted buffer
             ctxt.addHmacAssociation(ctxt_input.name,f"{ctxt_input.name}_hmac",f"{ctxt_input.name}_iv",math.prod(ctxt_input.shape) * ctxt_input._type.referencedType.typeWidth//8)
         return ctxt
 
@@ -2046,7 +2045,7 @@ class ONNXLayer():
                     const = ctxt.globalObjects[node.name]
 
                     # If the number of elements is equal, reshape
-                    # (l'ordine dei byte non cambia: un cifrato resta valido)
+                    # (the byte order does not change, so the ciphertext stays valid)
                     if np.prod(const.values.shape) == np.prod(newShape):
                         const.values.reshape(newShape)
 
@@ -2055,10 +2054,10 @@ class ONNXLayer():
                         iv_name = f"{node.name}_iv"
                         try:
                             if iv_name in ctxt.globalObjects:
-                                # costante cifrata: decifra, espandi il chiaro, ricifra tutto
+                                # encrypted constant: decrypt, broadcast the plaintext, re-encrypt everything
                                 iv = ctxt.globalObjects[iv_name].values.tobytes()
                                 const.values = ENCRYPTOR.broadcast_encrypted(const.values, iv, newShape)
-                                # il cifrato è cambiato: ricalcola l'HMAC su IV || nuovo cifrato
+                                # the ciphertext changed: recompute the HMAC over IV || new ciphertext
                                 hmac_name = f"{node.name}_hmac"
                                 if hmac_name in ctxt.globalObjects:
                                     digest = ENCRYPTOR._compute_hmac(iv, const.values)
@@ -2790,7 +2789,7 @@ class NetworkContainer():
         log.debug(" - Parse and Type Check Network")
         start_time = time.perf_counter()
 
-        #Aggiunta chiavi di crittografia al NetworkContext, per ora IN CHIARO
+        # Add the RSA-encrypted session keys (set on the graph by CryptONNX) to the NetworkContext
         
         hmac_key_bytes = bytes.fromhex(self.graph.hmac_key)
         aes_key_bytes = bytes.fromhex(self.graph.aes_key)
@@ -3255,11 +3254,11 @@ class NetworkContainer():
 
         for a in hmacAssociations:
 
-                # Stesso id dei trasferimenti DMA (MchanDma): è la chiave della hashmap su OT
-                buf_root = self.ctxt.unravelReference(self.ctxt.lookup(a.buffer))   # segue i _ReferenceBuffer
-                buf_id = self.ctxt.lookup(self.ctxt.dealiasBuffer(buf_root.name)).id  # poi risolve gli alias
+                # Same id as the DMA transfers (MchanDma): it is the key of the hashmap on OT
+                buf_root = self.ctxt.unravelReference(self.ctxt.lookup(a.buffer))   # follows the _ReferenceBuffer chain
+                buf_id = self.ctxt.lookup(self.ctxt.dealiasBuffer(buf_root.name)).id  # then resolves aliases
 
-                # Prima l'IV, poi l'HMAC: l'HMAC è calcolato su IV || pesi cifrati
+                # IV first, then the HMAC: the HMAC is computed over IV || encrypted weights
                 ret += f"""
                         //IV binding for DeeployNetwork_{a.buffer}
                         cl_task.transfer_id = {buf_id};
