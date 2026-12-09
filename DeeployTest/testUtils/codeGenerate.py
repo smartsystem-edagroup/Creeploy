@@ -123,7 +123,9 @@ def generateTestNetworkHeader(deployer: NetworkDeployer) -> str:
     #include <stdint.h>
     #include <stdlib.h>
     """
-    retStr += deployer.generateIncludeString()
+    # Carfield cluster (PULP): no platform includes in the header (no bsp/ram.h, DeeployPULPMath.h, ...)
+    if not isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper)):
+        retStr += deployer.generateIncludeString()
     if isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper)):
         retStr += """
         void RunNetwork();
@@ -148,12 +150,35 @@ def generateTestNetworkHeader(deployer: NetworkDeployer) -> str:
 def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: CodeGenVerbosity) -> str:
     retStr = ""
 
-    retStr += """#include <stdio.h>
+    isPULP = isinstance(deployer.Platform, (PULPPlatform, MemoryPULPPlatform, MemoryPULPPlatformWrapper))
+    if isPULP:
+        # Carfield cluster: only the headers actually available there (no bsp/ram.h, dory_mem.h, ...).
+        # cl_task is the cluster -> OpenTitan transfer descriptor, at a fixed address in the cluster TCDM.
+        retStr += """#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "pmsis.h"
+#include "stdint.h"
+
+#include "Network.h"
+
+#include "mbox.h"
+
+#include "debug_utils.h"
+
+#define DESCRIPTOR_ADDR 0x50016C78
+
+#define cl_task (*(volatile memory_transfer_operation_altered_t *)DESCRIPTOR_ADDR)
+
+"""
+    else:
+        retStr += """#include <stdio.h>
     #include <stdlib.h>
     #include <math.h>
     """
-    retStr += deployer.generateIncludeString()
-    retStr += """
+        retStr += deployer.generateIncludeString()
+        retStr += """
 
     #include "Network.h"
 
