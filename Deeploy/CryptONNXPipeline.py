@@ -4,17 +4,16 @@
 
 The graph is encrypted after lowering, as in Creeploy: every selected constant is replaced by its AES-CTR
 ciphertext (random 16-byte IV per tensor) and its node gets the attributes ``hmac``, ``<tensor>_hmac``
-(HMAC-SHA256 over IV || ciphertext, as uint32 words) and ``<tensor>_iv`` (the IV, as uint8). The parser
+(HMAC-SHA256 over IV || ciphertext, as uint32 words) and ``<tensor>_iv`` (the IV, as 4 little-endian uint32
+words, so that OpenTitan can read it word by word). The parser
 and the type checker in DeeployTypes turn these attributes into ConstantBuffers.
 
 Unlike Creeploy, the tensors are chosen by their role in the node (``ENCRYPTION_ROLES``), not by their name.
 """
 
 import re
-import secrets
 from typing import Dict, Tuple
 
-import numpy as np
 import onnx_graphsurgeon as gs
 
 from Deeploy.Logging import DEFAULT_LOGGER as log
@@ -41,9 +40,6 @@ ENCRYPTION_ROLES: Dict[str, Dict[int, str]] = {
         2: 'bias'
     },
 }
-
-#: Type of the ciphertext per role, as in Creeploy: int8 for weights, int32 for biases and requantization constants
-ROLE_DTYPES = {'weight': np.int8, 'bias': np.int32}
 
 #: Ops whose constant inputs are parameters (shapes, indices, pads): left in clear without a warning
 PARAMETER_OPS = {'Reshape', 'Flatten', 'Squeeze', 'Unsqueeze', 'Transpose', 'Pad', 'Slice', 'Gather', 'Concat'}
@@ -109,18 +105,21 @@ class EncryptorHandle():
         return (EncryptorHandle, ())
 
 
-def _toCiphertextDtype(tensor: gs.Constant, dtype) -> np.ndarray:
-    values = np.asarray(tensor.values)
-    cast = values.astype(dtype)
-    if not np.array_equal(cast, values):
-        raise ValueError(f"Constant {tensor.name} does not fit in {np.dtype(dtype).name} without loss: "
-                         "it cannot be encrypted with this role")
-    return cast
+def selectByRole(node: gs.Node, index: int, tensor: gs.Constant):
+    """Selector for ONNXEncryptor.process_graph: the role of a constant input from ``ENCRYPTION_ROLES``
+    ('weight', 'bias'), or None to leave it in clear"""
+    roles = ENCRYPTION_ROLES.get(node.op)
+    if roles is None:
+        return None
+    if index not in roles:
+        raise ValueError(f"{node.op} {node.name}: constant input {index} ({tensor.name}) has no encryption role; "
+                         "add it to ENCRYPTION_ROLES")
+    return roles[index]
 
 
 def encryptGraph(graph: gs.Graph, encryptor, rsaKeys: bool = False) -> gs.Graph:
-    """Encrypt the constants of a lowered graph chosen by ``ENCRYPTION_ROLES`` and attach their HMAC and IV
-    to the nodes, as CryptONNX ``process_graph`` does.
+    """Encrypt the constants of a lowered graph chosen by ``ENCRYPTION_ROLES`` with CryptONNX ``process_graph``,
+    which attaches their HMAC and IV to the nodes.
 
     Parameters
     ----------
@@ -136,50 +135,24 @@ def encryptGraph(graph: gs.Graph, encryptor, rsaKeys: bool = False) -> gs.Graph:
     gs.Graph
         The encrypted graph, with the keys in ``graph.aes_key`` and ``graph.hmac_key`` (hex strings)
     """
-    if rsaKeys:
-        graph.aes_key = encryptor.enc_aes_key.hex()
-        graph.hmac_key = encryptor.enc_hmac_key.hex()
-    else:
-        # TODO: plaintext keys until the OT firmware decrypts them (RSA-OAEP)
-        graph.aes_key = encryptor.key_hex
-        graph.hmac_key = encryptor.hmac_key_hex
+    # TODO: plaintext keys until the OT firmware decrypts them (RSA-OAEP)
+    graph = encryptor.process_graph(graph,
+                                    selector = selectByRole,
+                                    plaintext_keys = not rsaKeys,
+                                    iv_words = True,
+                                    verbose = False)
 
-    encrypted: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}  # tensor name -> (HMAC words, IV bytes)
-    inClear = []
+    encrypted = set()
+    for node in graph.nodes:
+        if node.attrs.get('hmac', False):
+            encrypted.update(t.name for t in node.inputs if f"{t.name}_hmac" in node.attrs)
+    log.info(f"CryptONNX: encrypted {len(encrypted)} constant tensors")
 
     for node in graph.nodes:
-        roles = ENCRYPTION_ROLES.get(node.op)
-        constants = [(idx, tensor) for idx, tensor in enumerate(node.inputs) if isinstance(tensor, gs.Constant)]
-
-        if roles is None:
-            if node.op not in PARAMETER_OPS:
-                inClear += [f"{tensor.name} ({node.op} {node.name}, input {idx})" for idx, tensor in constants]
+        if node.op in ENCRYPTION_ROLES or node.op in PARAMETER_OPS:
             continue
+        for idx, tensor in enumerate(node.inputs):
+            if isinstance(tensor, gs.Constant):
+                log.warning(f"CryptONNX: constant left in clear: {tensor.name} ({node.op} {node.name}, input {idx})")
 
-        for idx, tensor in constants:
-            if idx not in roles:
-                raise ValueError(f"{node.op} {node.name}: constant input {idx} ({tensor.name}) has no encryption "
-                                 "role; add it to ENCRYPTION_ROLES")
-
-            if tensor.name not in encrypted:
-                plain = _toCiphertextDtype(tensor, ROLE_DTYPES[roles[idx]])
-                iv = secrets.token_bytes(16)
-                cipher = np.frombuffer(encryptor._ctr_bytes(plain.tobytes(), iv), dtype = plain.dtype)
-                tensor.values = cipher.reshape(plain.shape).copy()
-                # Export the ciphertext with its own type: an export_dtype left from the plain constant (e.g. float32)
-                # would make the deeployState export cast it in place and lose precision
-                tensor.export_dtype = tensor.values.dtype
-                digest = encryptor._compute_hmac(iv, tensor.values)
-                encrypted[tensor.name] = (np.frombuffer(digest, dtype = np.uint32).copy(),
-                                          np.frombuffer(iv, dtype = np.uint8).copy())
-
-            hmacWords, ivBytes = encrypted[tensor.name]
-            node.attrs['hmac'] = True
-            node.attrs[f"{tensor.name}_hmac"] = gs.Constant(name = f"{tensor.name}_hmac", values = hmacWords)
-            node.attrs[f"{tensor.name}_iv"] = gs.Constant(name = f"{tensor.name}_iv", values = ivBytes)
-
-    log.info(f"CryptONNX: encrypted {len(encrypted)} constant tensors")
-    for description in inClear:
-        log.warning(f"CryptONNX: constant left in clear: {description}")
-
-    return graph.cleanup().toposort()
+    return graph

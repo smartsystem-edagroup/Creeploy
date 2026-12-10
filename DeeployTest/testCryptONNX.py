@@ -111,6 +111,10 @@ def main(argv = None) -> int:
     encrypted = sorted(name for name in enc if f"{name}_iv" in enc and f"{name}_hmac" in enc)
     for name in encrypted:
         cipher, iv, mac = enc[name], enc[f"{name}_iv"].tobytes(), enc[f"{name}_hmac"].tobytes()
+        ivArray = enc[f"{name}_iv"]
+        if ivArray.dtype != np.uint32 or ivArray.size != 4:
+            # OpenTitan reads the IV as 4 words: it must be a 4-byte aligned uint32_t[4]
+            errors.append(f"{name}_iv: {ivArray.dtype}[{ivArray.size}], expected uint32[4]")
         if name not in plain:
             errors.append(f"{name}: encrypted, but missing in the plain Network.c")
             continue

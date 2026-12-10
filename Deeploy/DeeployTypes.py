@@ -1478,10 +1478,11 @@ class NodeTypeChecker():
         return ctxt
 
     def typeInferIvCtxt(self, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
-        """Types the IV of each encrypted input as uint8_t bytes (CryptONNX pipeline)"""
-        from Deeploy.CommonExtensions.DataTypes import uint8_t
+        """Types the IV of each encrypted input as 4 uint32_t words (CryptONNX pipeline): OpenTitan reads it word by
+        word, so it must be 4-byte aligned"""
+        from Deeploy.CommonExtensions.DataTypes import uint32_t
         for inputNode in self._encryptedInputs(node):
-            ctxt = self._typeInferEncryptionConstant(ctxt, f"{inputNode.name}_iv", PointerClass(uint8_t))
+            ctxt = self._typeInferEncryptionConstant(ctxt, f"{inputNode.name}_iv", PointerClass(uint32_t))
         return ctxt
 
     def bindHmac(self, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
