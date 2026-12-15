@@ -3253,8 +3253,9 @@ class NetworkContainer():
 
         Bit 6 of letter 1: OpenTitan closes the HMAC session, compares its digest with the expected one (dst) and
         answers. size is the length of the stream, for a check of what OpenTitan received.
-        The network output is stored encrypted (MchanDma): src / size_1d give its address and size, and OpenTitan
-        decrypts it in place only if the check passes (zeroes it otherwise). Single-output networks only.
+        The network output is stored encrypted (MchanDma): src / size_1d / transfer_id give its address, size and
+        id (CTR counter), and OpenTitan decrypts it in place only if the check passes (zeroes it otherwise).
+        Single-output networks only.
 
         Returns
         -------
@@ -3276,11 +3277,13 @@ class NetworkContainer():
                 f"Global HMAC: the encrypted output is released for single-output networks only, got {len(outputs)}")
         output = outputs[0]
         outputBytes = math.prod(output.shape) * output._type.referencedType.typeWidth // 8
+        # same id as the transfers that stored the output (MchanDma external_id): it selects the CTR counter
+        outputId = self.ctxt.lookup(self.ctxt.dealiasBuffer(output.name)).id
 
         return f"""
         //Global HMAC verification: OpenTitan closes the session and compares with the expected digest,
         //then decrypts the network output in place (zeroes it if the check fails)
-        cl_task.transfer_id = 0;
+        cl_task.transfer_id = {outputId};
         cl_task.src = {self.ctxt._mangle(output.name)};
         cl_task.dst = DeeployNetwork_{GLOBAL_HMAC_NAME};
         cl_task.size = {length};
