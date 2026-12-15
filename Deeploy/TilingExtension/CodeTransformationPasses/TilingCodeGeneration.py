@@ -91,6 +91,11 @@ class TilingCodeGeneration(CodeTransformationPass, IntrospectiveCodeTransformati
             if not len(offsetList) == self.bufferCount:
                 return ctxt, executionBlock, False
 
+        # CryptONNX pipeline: record the transfers of the encrypted constants for the global HMAC (GlobalHmac.py)
+        if getattr(ctxt, "globalHmac", None) is not None:
+            ctxt.globalHmac.recordTilingSchedules(ctxt, operatorRepresentation, nodeMemoryConstraint, tilingSchedules,
+                                                  self.externalMemory, self.localMemory)
+
         numTiles, tileIdxPtr = self._hoistTileNumAndIdxPtr(ctxt, tilingSchedules)
         operatorRepresentation["numTiles"] = numTiles.name
         operatorRepresentation["tileIdxPtr"] = tileIdxPtr.name

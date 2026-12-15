@@ -235,7 +235,9 @@ class MchanDma(AsyncDma):
         old_size = mchanTransferSize
 
         
-        if( (not is_input) and (not is_output)):
+        # The network output is secure too: OpenTitan keeps it encrypted with the activation key and decrypts it
+        # in place only if the global HMAC check passes (generateGlobalHmacVerificationCode)
+        if not is_input:
             if(mchanTransferSize % 16 != 0):
                 mchanTransferSize += 16 - mchanTransferSize%16
             # if("mul_tensor" not in externalBuffer.name and "add_tensor" not in externalBuffer.name):

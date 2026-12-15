@@ -525,21 +525,6 @@ class _ReferenceBuffer(VariableBuffer):
         return self.__str__()
     
 
-class HmacAssociation():
-    def __init__(self,
-                 buffer : Type[ConstantBuffer],
-                 hmac : Type[ConstantBuffer],
-                 iv : Type[ConstantBuffer],
-                 size : int
-                 ):
-        self.buffer = buffer 
-        self.hmac = hmac 
-        self.iv = iv
-        self.size = size
-
-
-
-
 class NetworkContext():
     """The global context of the compiler. This object holds all the typing inferred in the type-checking passes within
     the respective buffers. It holds all hoisted transient buffers, struct buffers, and global definitions.
@@ -554,23 +539,19 @@ class NetworkContext():
                  transientBuffer: Type[TransientBuffer],
                  globalObjects: Optional[OrderedDict] = None,
                  localObjects: Optional[OrderedDict] = None,
-                 hmacAssociations : Optional[list[HmacAssociation]] = None,
                  name: str = 'DeeployNetwork'):
         self.globalObjects = globalObjects if globalObjects is not None else OrderedDict()
         self.localObjects = localObjects if localObjects is not None else OrderedDict()
-        self.hmacAssociations = hmacAssociations if hmacAssociations is not None else []
         self.VariableBuffer = variableBuffer
         self.ConstantBuffer = constantBuffer
         self.StructBuffer = structBuffer
         self.TransientBuffer = transientBuffer
         self.name = name
         self.encrypt = False  #: bool: CryptONNX pipeline enabled (set from NetworkContainer.encrypt)
+        self.globalHmac = None  #: GlobalHmacRecorder: transfers of the encrypted constants (CryptONNX pipeline)
 
         self._maxDynamicSize = {}  #: int: Maximum dynamic memory size occupied by live buffers at any point in time
         self._dynamicSize = {}  #: int: Current dynamic memory size occupied by live buffers
-
-    def addHmacAssociation(self,buffer, hmac, iv,size):
-        self.hmacAssociations.append(HmacAssociation(buffer,hmac,iv,size))
 
     def dealiasBuffer(self, name: str) -> str:
         """Function to find the underlying aliased VariableBuffer
@@ -1132,10 +1113,6 @@ class NodeParser():
         #print(node.name)
         
         for input in node.inputs:
-            if(isinstance(input,gs.Constant) and not ctxt.is_global(f"{input.name}_hmac")):
-                #print("Found hmac")
-                hmac = node.attrs[(f"{input.name}_hmac")]
-                ctxt.hoistConstant(hmac)
             if (isinstance(input,gs.Constant) and not ctxt.is_global(f"{input.name}_iv")):
                 #print("Found iv")
                 iv = node.attrs[(f"{input.name}_iv")]
@@ -1397,20 +1374,6 @@ class NodeTypeChecker():
                     retCheck &= reference._type.referencedType == _type.referencedType
         return retCheck
     
-    def typeInferHmacCtxt(self, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
-        for input in node.inputs:
-            if(isinstance(input,gs.Constant)):
-                if isinstance(ctxt.lookup(f"{input.name}_hmac"), ConstantBuffer):
-                    reference = ctxt.lookup(f"{input.name}_hmac")
-
-                    _type = PointerClass(BaseType("uint32_t",32))
-
-                    if not _type.referencedType.checkPromotion(reference.values):
-                        raise Exception(f"Can't cast {reference} to {_type}!")
-                    else:
-                        ctxt.annotateType(f"{input.name}_hmac", PointerClass(BaseType("uint32_t",32)))
-        return ctxt
-
     def typeInferIvCtxt(self, ctxt: NetworkContext, node: gs.Node) -> NetworkContext:
         for input in node.inputs:
             if(isinstance(input,gs.Constant)):
@@ -1487,19 +1450,10 @@ class NodeTypeChecker():
         newCtxt = self.typeInferGlobalCtxt(newCtxt, node)
         newCtxt = self.typeInferOutput(newCtxt, node, operatorRepresentation)
         if("hmac" in node.attrs):
-            newCtxt = self.typeInferHmacCtxt(newCtxt,node)
             newCtxt = self.typeInferIvCtxt(newCtxt,node)
-            newCtxt = self.bindHmac(newCtxt,node)
         self.annotateDict(newCtxt, node, operatorRepresentation)
         return (newCtxt, True)
     
-    def bindHmac(self,ctxt : NetworkContext,node : gs.Node) -> NetworkContext:
-        constant_inputs = list(filter(lambda x : isinstance(x,gs.Constant),node.inputs))
-        for input in constant_inputs:
-            ctxt_input = ctxt.lookup(input.name)
-            # take the shape from the context, not from the gs node: after a broadcast it is the shape of the emitted buffer
-            ctxt.addHmacAssociation(ctxt_input.name,f"{ctxt_input.name}_hmac",f"{ctxt_input.name}_iv",math.prod(ctxt_input.shape) * ctxt_input._type.referencedType.typeWidth//8)
-        return ctxt
 
 
     def signature(self) -> str:
@@ -2058,11 +2012,6 @@ class ONNXLayer():
                                 # encrypted constant: decrypt, broadcast the plaintext, re-encrypt everything
                                 iv = ctxt.globalObjects[iv_name].values.tobytes()
                                 const.values = ENCRYPTOR.broadcast_encrypted(const.values, iv, newShape)
-                                # the ciphertext changed: recompute the HMAC over IV || new ciphertext
-                                hmac_name = f"{node.name}_hmac"
-                                if hmac_name in ctxt.globalObjects:
-                                    digest = ENCRYPTOR._compute_hmac(iv, const.values)
-                                    ctxt.globalObjects[hmac_name].values = np.frombuffer(digest, dtype=np.uint32).copy()
                             else:
                                 const.values = np.broadcast_to(const.values, newShape)
                         except Exception as e:
@@ -2774,6 +2723,9 @@ class NetworkContainer():
                                    structBuffer = self.Platform.StructBuffer,
                                    transientBuffer = self.Platform.TransientBuffer)
         self.ctxt.encrypt = self.encrypt
+        if self.encrypt:
+            from Deeploy.GlobalHmac import GlobalHmacRecorder
+            self.ctxt.globalHmac = GlobalHmacRecorder()
 
         log.debug(" - Create IO Bindings")
         self.ctxt = self._createIOBindings(self.ctxt, self.graph)
@@ -3239,59 +3191,124 @@ class NetworkContainer():
         return ret
     
     def generateSignatureVerificationCode(self) -> str:
-        """Generate hmac verification code for PULPOpen
+        """Generate the IV binding of the encrypted constants for PULPOpen (CryptONNX pipeline)
 
-        Returns 
+        One IV message (bit 8) per encrypted constant, in id order: OpenTitan stores the IV for the decryption and
+        feeds it to the global HMAC, so the order is the one of the stream in GlobalHmac.py. The per-tensor HMAC
+        verification is replaced by the global HMAC checked at the end of RunNetwork.
+
+        Returns
         -------
         str
-            Hmac verification code for pulpopen
-
-        Bit 6 of parameter letter 1 flags a hmac verification task
+            IV binding code for PULPOpen
 
         """
 
         if not self.encrypt:
             return ""
 
-        ret = "//Weights hmac verification"
+        from Deeploy.GlobalHmac import encryptedConstants
 
+        ret = "//IV binding of the encrypted constants (global HMAC stream, id order)"
 
-        hmacAssociations = self.ctxt.hmacAssociations
-
-        if(len(hmacAssociations) == 0):
-            return ""
-
-        for a in hmacAssociations:
-
-                # Same id as the DMA transfers (MchanDma): it is the key of the hashmap on OT
-                buf_root = self.ctxt.unravelReference(self.ctxt.lookup(a.buffer))   # follows the _ReferenceBuffer chain
-                buf_id = self.ctxt.lookup(self.ctxt.dealiasBuffer(buf_root.name)).id  # then resolves aliases
-
-                # IV first, then the HMAC: the HMAC is computed over IV || encrypted weights
-                ret += f"""
-                        //IV binding for DeeployNetwork_{a.buffer}
-                        cl_task.transfer_id = {buf_id};
-                        cl_task.src = DeeployNetwork_{a.buffer};
-                        cl_task.dst = DeeployNetwork_{a.iv};
-                        cl_task.size = 0;
-                        mailbox_send(1,&cl_task, 256);
-                        mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
-                        wait_for_idma_transfer();
-
-                        //Signature verification for DeeployNetwork_{a.buffer}
-                        cl_task.transfer_id = {buf_id};
-                        cl_task.src = DeeployNetwork_{a.buffer};
-                        cl_task.dst = DeeployNetwork_{a.hmac};
-                        cl_task.size = {a.size};
-                        mailbox_send(1,&cl_task, 64);
-                        mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
-                        wait_for_idma_transfer();
-                        """
+        for name in encryptedConstants(self.ctxt):
+            # Same id as the DMA transfers (MchanDma): it is the key of the hashmap on OT
+            ret += f"""
+                    //IV binding for DeeployNetwork_{name}
+                    cl_task.transfer_id = {self.ctxt.lookup(name).id};
+                    cl_task.src = DeeployNetwork_{name};
+                    cl_task.dst = DeeployNetwork_{name}_iv;
+                    cl_task.size = 0;
+                    mailbox_send(1,&cl_task, 256);
+                    mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
+                    wait_for_idma_transfer();
+                    """
 
         return ret
-        
 
-                
+    def generateGlobalHmacDefinition(self) -> str:
+        """Generate the expected global HMAC (CryptONNX pipeline), computed from the recorded transfers
+
+        Returns
+        -------
+        str
+            Definition of DeeployNetwork_global_hmac, 8 uint32_t words
+
+        """
+
+        if not self.encrypt:
+            return ""
+
+        from Deeploy.GlobalHmac import GLOBAL_HMAC_NAME, globalHmac
+
+        _, digest, length = globalHmac(self.ctxt, ENCRYPTOR.hmac_key)
+        words = ", ".join(f"0x{word:08x}u" for word in digest)
+        return f"""
+        // Expected global HMAC: HMAC-SHA256 over the IVs and the {length} bytes OpenTitan moves (GlobalHmac.py)
+        static uint32_t DeeployNetwork_{GLOBAL_HMAC_NAME}[8] = {{{words}}};
+        """
+
+    def generateGlobalHmacVerificationCode(self) -> str:
+        """Generate the global HMAC verification at the end of RunNetwork (CryptONNX pipeline)
+
+        Bit 6 of letter 1: OpenTitan closes the HMAC session, compares its digest with the expected one (dst) and
+        answers. size is the length of the stream, for a check of what OpenTitan received.
+        The network output is stored encrypted (MchanDma): src / size_1d give its address and size, and OpenTitan
+        decrypts it in place only if the check passes (zeroes it otherwise). Single-output networks only.
+
+        Returns
+        -------
+        str
+            Global HMAC verification code for PULPOpen
+
+        """
+
+        if not self.encrypt:
+            return ""
+
+        from Deeploy.GlobalHmac import GLOBAL_HMAC_NAME, globalHmac
+
+        _, _, length = globalHmac(self.ctxt, ENCRYPTOR.hmac_key)
+
+        outputs = self.outputs()
+        if len(outputs) != 1:
+            raise NotImplementedError(
+                f"Global HMAC: the encrypted output is released for single-output networks only, got {len(outputs)}")
+        output = outputs[0]
+        outputBytes = math.prod(output.shape) * output._type.referencedType.typeWidth // 8
+
+        return f"""
+        //Global HMAC verification: OpenTitan closes the session and compares with the expected digest,
+        //then decrypts the network output in place (zeroes it if the check fails)
+        cl_task.transfer_id = 0;
+        cl_task.src = {self.ctxt._mangle(output.name)};
+        cl_task.dst = DeeployNetwork_{GLOBAL_HMAC_NAME};
+        cl_task.size = {length};
+        cl_task.size_1d = {outputBytes};
+        mailbox_send(1,&cl_task, 64);
+        mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
+        wait_for_idma_transfer();
+        """
+
+    def exportGlobalHmacManifest(self, folderPath: str, fileName: str = "global_hmac_stream.txt"):
+        """Export the global HMAC stream, one chunk per line (CryptONNX pipeline)
+
+        Parameters
+        ----------
+        folderPath : str
+            Generation directory
+        fileName : str
+            Name of the manifest
+
+        """
+
+        if not self.encrypt:
+            return
+
+        from Deeploy.GlobalHmac import globalHmac, writeManifest
+
+        chunks, digest, length = globalHmac(self.ctxt, ENCRYPTOR.hmac_key)
+        writeManifest(os.path.join(folderPath, fileName), chunks, digest, length)
 
     def generateEngineInitializationCode(self) -> str:
         """Generate initialization code for all compute engines

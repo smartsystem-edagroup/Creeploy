@@ -189,6 +189,7 @@ def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: C
 
     retStr += deployer.generateBufferInitializationCode()
     retStr += deployer.generateGlobalDefinitionCode()
+    retStr += deployer.generateGlobalHmacDefinition()
 
     # WIESEP: Mempool assigns section attributes to intermediate buffers to allow .
     if isinstance(deployer.Platform, MemPoolPlatform):
@@ -209,6 +210,8 @@ def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: C
 
     retStr += deployer.generateFunction(verbosityCfg)
     if isPULP:
+        # CryptONNX pipeline: OpenTitan checks the global HMAC once the network has run
+        retStr += deployer.generateGlobalHmacVerificationCode()
         retStr += """
         }
 
@@ -216,10 +219,6 @@ def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: C
         """
         if deployer.encrypt:
             retStr += """
-            mailbox_send(1, 0, 16);
-            mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
-            wait_for_idma_transfer();
-
             mailbox_send(1,0,48);
             mb_write(0x1, MBOX_CAR_INT_SND_SET(1));
             wait_for_idma_transfer();
@@ -319,6 +318,9 @@ def generateTestNetwork(deployer: NetworkDeployer, test_inputs: List[np.ndarray]
     testNetworkImplementationStr = generateTestNetworkImplementation(deployer, verbosityCfg)
     with open(f'{dumpdir}/Network.c', "w") as f:
         f.write(testNetworkImplementationStr)
+
+    # CryptONNX pipeline: the global HMAC stream, to compare with what OpenTitan receives
+    deployer.exportGlobalHmacManifest(dumpdir)
 
     generateL3HexDump(deployer, os.path.join(f'{dumpdir}', 'hex'), test_inputs, test_outputs)
 
