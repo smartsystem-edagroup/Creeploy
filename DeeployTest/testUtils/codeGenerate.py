@@ -168,7 +168,19 @@ def generateTestNetworkImplementation(deployer: NetworkDeployer, verbosityCfg: C
 
 #include "debug_utils.h"
 
-#define DESCRIPTOR_ADDR 0x50016C78
+"""
+        if getattr(deployer, "activationsInL1", False):
+            # Activation cache in L1: the L1 heap grows up to the code and would cover a descriptor at a fixed
+            # address. The descriptor is a static variable of the L1 data section instead (OpenTitan gets its
+            # address in the mailbox letter).
+            from Deeploy.ActivationsL1 import L1_COPY_HELPER
+            retStr += """static volatile memory_transfer_operation_altered_t cl_task_l1 __attribute__((section(".l1cluster_g"), aligned(8)));
+
+#define cl_task cl_task_l1
+"""
+            retStr += L1_COPY_HELPER + "\n"
+        else:
+            retStr += """#define DESCRIPTOR_ADDR 0x50016C78
 
 #define cl_task (*(volatile memory_transfer_operation_altered_t *)DESCRIPTOR_ADDR)
 

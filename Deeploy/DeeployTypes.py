@@ -2723,6 +2723,8 @@ class NetworkContainer():
                                    structBuffer = self.Platform.StructBuffer,
                                    transientBuffer = self.Platform.TransientBuffer)
         self.ctxt.encrypt = self.encrypt
+        # Activation cache in L1 (Deeploy/ActivationsL1.py): activation transfers become copies inside L1
+        self.ctxt.activationsInL1 = getattr(self, "activationsInL1", False)
         if self.encrypt:
             from Deeploy.GlobalHmac import GlobalHmacRecorder
             self.ctxt.globalHmac = GlobalHmacRecorder()

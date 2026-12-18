@@ -95,6 +95,7 @@ def setupDeployer(graph: gs.Graph, memoryHierarchy: MemoryHierarchy, defaultTarg
                            inputOffsets = inputOffsets,
                            scheduler = _mockScheduler)
     deployer.encrypt = args.encrypt
+    deployer.activationsInL1 = args.activations_l1
 
     # Make the deployer engine-color-aware
     if args.platform == "Siracusa_w_neureka":
@@ -182,6 +183,20 @@ if __name__ == '__main__':
                         type = int,
                         default = 1024000,
                         help = 'Set L2 size in bytes.\n')
+    parser.add_argument('--activations-l1',
+                        dest = 'activations_l1',
+                        action = 'store_true',
+                        default = False,
+                        help = 'Keep the intermediate activations in an L1 cache, never in L2 (needs -e); input and output stay in L2. The tiling budget '
+                        'becomes min(--l1, --l1-total - cache).\n')
+    parser.add_argument('--l1-total',
+                        metavar = 'l1_total',
+                        dest = 'l1_total',
+                        type = int,
+                        default = 81408,
+                        help = 'L1 bytes available to the network with --activations-l1 (tiling arena + activation '
+                        'cache). Default for pulp_cluster_runtime: 96 KiB of L1 data - 16 KiB of cluster stacks - '
+                        '256 B of static L1 data (tables, descriptor) - 256 B of margin.\n')
     parser.add_argument('--shouldFail', action = 'store_true')
     parser.add_argument('--memAllocStrategy',
                         metavar = 'memAllocStrategy',
@@ -252,24 +267,33 @@ if __name__ == '__main__':
             test_inputs = [test_inputs[0]]
             test_outputs = [test_outputs[-2]]
 
-    # Instantiate Classes Requried for Memory Level Annotation Extension
-    L3 = MemoryLevel(name = "L3", neighbourNames = ["L2"], size = 64000000)
-    L2 = MemoryLevel(name = "L2", neighbourNames = ["L3", "L1"], size = args.l2)
-    L1 = MemoryLevel(name = "L1", neighbourNames = ["L2"], size = args.l1)
-    memoryLevels = [L3, L2, L1]
+    if args.activations_l1:
+        if not args.encrypt:
+            parser.error("--activations-l1 needs the CryptONNX pipeline (-e)")
+        if args.defaultMemLevel != "L2":
+            parser.error("--activations-l1 needs --defaultMemLevel=L2 (the activation cache replaces the L2 arena)")
 
-    if args.neureka_wmem:
-        memoryLevels.append(MemoryLevel(name = "WeightMemory_SRAM", neighbourNames = [], size = 4 * 1024 * 1024))
+    def makeDeployer(graph: gs.Graph, l1Size: int) -> Tuple[NetworkDeployer, bool]:
+        # Instantiate Classes Requried for Memory Level Annotation Extension
+        L3 = MemoryLevel(name = "L3", neighbourNames = ["L2"], size = 64000000)
+        L2 = MemoryLevel(name = "L2", neighbourNames = ["L3", "L1"], size = args.l2)
+        L1 = MemoryLevel(name = "L1", neighbourNames = ["L2"], size = l1Size)
+        memoryLevels = [L3, L2, L1]
 
-    memoryHierarchy = MemoryHierarchy(memoryLevels)
-    memoryHierarchy.setDefaultMemoryLevel(args.defaultMemLevel)
+        if args.neureka_wmem:
+            memoryLevels.append(MemoryLevel(name = "WeightMemory_SRAM", neighbourNames = [], size = 4 * 1024 * 1024))
 
-    deployer, signProp = setupDeployer(graph,
-                                       memoryHierarchy,
-                                       defaultTargetMemoryLevel = L1,
-                                       defaultIoMemoryLevel = memoryHierarchy.memoryLevels[args.defaultMemLevel],
-                                       verbose = verbosityCfg,
-                                       args = args)
+        memoryHierarchy = MemoryHierarchy(memoryLevels)
+        memoryHierarchy.setDefaultMemoryLevel(args.defaultMemLevel)
+
+        return setupDeployer(graph,
+                             memoryHierarchy,
+                             defaultTargetMemoryLevel = L1,
+                             defaultIoMemoryLevel = memoryHierarchy.memoryLevels[args.defaultMemLevel],
+                             verbose = verbosityCfg,
+                             args = args)
+
+    deployer, signProp = makeDeployer(graph, args.l1)
 
     platform = deployer.Platform
 
@@ -297,6 +321,36 @@ if __name__ == '__main__':
     else:
 
         _ = deployer.prepare(verbosityCfg)
+
+        if args.activations_l1:
+            from Deeploy.ActivationsL1 import CACHE_ARENA, TILING_ARENA, arenaBytes, checkActivationsInL1, \
+                checkBudget, relocateActivationCache
+
+            # Tiling budget = min(--l1, --l1-total - cache). The cache (activation arena) does not depend on the
+            # tiling: if it does not fit next to the tiling arena, the network is tiled again with a smaller budget.
+            tiling, cache = arenaBytes(deployer.ctxt, TILING_ARENA), arenaBytes(deployer.ctxt, CACHE_ARENA)
+            log.info(f"Activations in L1: tiling arena {tiling} B, activation cache {cache} B, "
+                     f"budget {args.l1_total} B")
+            if tiling + cache > args.l1_total:
+                l1Size = args.l1_total - cache
+                if l1Size <= 0:
+                    raise RuntimeError(f"Activations in L1: the activation cache alone ({cache} B) exceeds the L1 "
+                                       f"budget of {args.l1_total} B (--l1-total)")
+                log.info(f"Activations in L1: tiling again with an L1 budget of {l1Size} B instead of {args.l1}")
+                # Fresh model from disk: the first deployment modifies the loaded one (CryptONNX)
+                graph = gs.import_onnx(onnx.load_model(f'{args.dir}/network.onnx'))
+                if args.debug:
+                    _, _, graph = generateDebugConfig(inputs, outputs, activations, graph)
+                deployer, signProp = makeDeployer(graph, l1Size)
+                _ = deployer.prepare(verbosityCfg)
+                if arenaBytes(deployer.ctxt, CACHE_ARENA) != cache:
+                    raise RuntimeError("Activations in L1: the activation cache changed with the tiling budget")
+                tiling = arenaBytes(deployer.ctxt, TILING_ARENA)
+                log.info(f"Activations in L1: tiling arena {tiling} B, activation cache {cache} B")
+
+            checkBudget(deployer.ctxt, args.l1_total)
+            checkActivationsInL1(deployer.ctxt)
+            relocateActivationCache(deployer.ctxt)
 
         # Offset the input and output values if signprop
         if signProp:

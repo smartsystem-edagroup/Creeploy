@@ -106,6 +106,10 @@ class MchanDma(AsyncDma):
         1: NodeTemplate("mchan_transfer_1d(${cmd}, ${loc}, ${ext});"),
         2: NodeTemplate("mchan_transfer_2d_ext_strided(${cmd}, ${loc}, ${ext}, ${size_1d}, ${stride_2d});"),
     }
+    # Activation cache in L1 (Deeploy/ActivationsL1.py): a transfer of an intermediate activation is a copy inside L1
+    # done by the cluster (synchronous, like the OpenTitan transfers); the input is read in plain from L2 the same way
+    _l1CopyTemplate = NodeTemplate("deeploy_l1_copy(${dst}, ${src}, ${len}, ${reps}, ${dst_stride}, ${src_stride});")
+
     _waitingStrategy = DirectionWaitingStrategy(MchanChannelFuture, "channel")
 
     def __init__(self, transferTemplates: Dict[int, NodeTemplate] = _transferTemplates) -> None:
@@ -116,12 +120,39 @@ class MchanDma(AsyncDma):
                  direction: DmaDirection, future: Future) -> List[CodeSnippet]:
         encrypt = getattr(ctxt, "encrypt", False)
         MchanChannelFuture.encrypt = encrypt
+        if getattr(ctxt, "activationsInL1", False):
+            from Deeploy.ActivationsL1 import isNetworkOutput
+            # Weights: OpenTitan (decrypt, HMAC). Output: OpenTitan (encrypted to L2, released after the global
+            # HMAC). Input and intermediate activations: copy by the cluster
+            if not isinstance(ctxt.lookup(externalBuffer._referenceName), ConstantBuffer) and \
+                    not isNetworkOutput(ctxt, externalBuffer):
+                return self._l1Copy(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction)
         if encrypt:
             return super().transfer(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction, future)
 
         self.checkTransfer(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction)
         opRepr = self.transferOpRepr(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction, future)
         return [CodeSnippet(self._plainTransferTemplates[len(shape)], opRepr)]
+
+    def _l1Copy(self, ctxt: NetworkContext, externalBuffer: VariableBuffer, localBuffer: VariableBuffer,
+                shape: Tuple[int, ...], strideExt: Tuple[int, ...], strideLoc: Tuple[int, ...],
+                direction: DmaDirection) -> List[CodeSnippet]:
+        self.checkTransfer(ctxt, externalBuffer, localBuffer, shape, strideExt, strideLoc, direction)
+        rows, rowBytes = (1, shape[0]) if len(shape) == 1 else (shape[0], shape[1])
+        extStride, locStride = (0, 0) if len(shape) == 1 else (strideExt[0], strideLoc[0])
+        if direction == "ExternalToLocal":
+            src, dst, srcStride, dstStride = externalBuffer.name, localBuffer.name, extStride, locStride
+        else:
+            src, dst, srcStride, dstStride = localBuffer.name, externalBuffer.name, locStride, extStride
+        opRepr = {
+            "src": src,
+            "dst": dst,
+            "len": rowBytes,
+            "reps": rows,
+            "src_stride": srcStride,
+            "dst_stride": dstStride
+        }
+        return [CodeSnippet(self._l1CopyTemplate, opRepr)]
 
     def checkTransfer(self, ctxt: NetworkContext, externalBuffer: VariableBuffer, localBuffer: VariableBuffer,
                       shape: Tuple[int, ...], strideExt: Tuple[int, ...], strideLoc: Tuple[int, ...],

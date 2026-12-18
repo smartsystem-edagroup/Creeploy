@@ -336,6 +336,10 @@ class Tiler():
                     if hasattr(_buffer, "_alias") and ctxt.is_global(_buffer._alias):
                         continue
 
+                    # Activation cache in L1: the network IO keeps its own L2 allocation (computeMemoryMap)
+                    if getattr(ctxt, "activationsInL1", False) and (_buffer.is_input or _buffer.is_output):
+                        continue
+
                     if hasattr(_buffer, "_alias") and _buffer._alias in blockNames:
 
                         alias = ctxt.dealiasBuffer(tensorName)
@@ -524,9 +528,18 @@ class Tiler():
             for memoryLevel in memoryMap.keys():
                 constantTensorOffset = self.outerMemoryScheduler.getConstantTensorOffset(ctxt, memoryLevel)
                 if memoryLevel == self.memoryHierarchy._defaultMemoryLevel.name:
+                    blocks, ioBlocks = memoryMap[memoryLevel][-1], []
+                    if getattr(ctxt, "activationsInL1", False):
+                        # Activation cache in L1 (Deeploy/ActivationsL1.py): the network IO stays in L2 with its
+                        # own allocation, out of the arena. Its blocks are kept (lifetime checks) with an empty range
+                        from Deeploy.ActivationsL1 import isNetworkIo
+                        ioBlocks = [block for block in blocks if isNetworkIo(ctxt, block.name)]
+                        blocks = [block for block in blocks if block not in ioBlocks]
+                        for block in ioBlocks:
+                            block._addrSpace = (0, 0)
                     memoryMap[memoryLevel][-1] = self.minimalloc(
-                        memoryMap[memoryLevel][-1], ctxt, None,
-                        self.memoryHierarchy.memoryLevels[memoryLevel].size - constantTensorOffset, memoryLevel)
+                        blocks, ctxt, None, self.memoryHierarchy.memoryLevels[memoryLevel].size - constantTensorOffset,
+                        memoryLevel) + ioBlocks
                 else:
                     for idx, memMap in enumerate(memoryMap[memoryLevel]):
                         if len(memoryMap[memoryLevel][idx]) != 0:
